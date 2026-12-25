@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import urllib.request
@@ -39,6 +40,7 @@ def run(*args):
 
 require(platform.python_version() == "3.14.11" and sys.prefix != sys.base_prefix
         and platform.machine().upper() == "AMD64", "Use CPython 3.14.11 x64 in a fresh venv")
+require(ssl.OPENSSL_VERSION_INFO[:3] == (3,5,10), "Unexpected OpenSSL runtime")
 require(not git("status", "--porcelain"), "Commit reviewed changes locally before packaging")
 commit = git("rev-parse", "HEAD")
 version = re.search(r'^VERSION = "([0-9.]+)"', Path("main.py").read_text("utf8"), re.M)[1]
@@ -122,6 +124,9 @@ for row in Path("sources.lock").read_text().splitlines():
     require(digest(data)==sha, "Source hash mismatch")
     target.write_bytes(data)
 inventory=[]
+for library in ("libcrypto-3.dll", "libssl-3.dll", "zlib1.dll", "tcl90.dll", "tcl9tk90.dll"):
+    require(archive.extract(library) == (Path(sys.base_prefix)/"DLLs"/library).read_bytes(),
+            "Native DLL mismatch: " + library)
 for name in sorted(archive.toc):
     require(not re.search(r"(?i)(npcap|wpcap\.dll|packet\.dll|\.DS_Store|\.pfx$)", name), "Forbidden payload: "+name)
     data = archive.extract(name)

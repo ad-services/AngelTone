@@ -54,5 +54,9 @@
   "zstd-1.6.0.tar.gz": {
     "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zstd-1.6.0.tar.gz",
     "sha256": "eb34eed79af88b8dd7c07481d55192520b9545f865416c31c828b96b01d335d3"
+  },
+  "zlib-1.4.tar.gz": {
+    "url": "https://zlib.net/fossils/zlib-1.4.tar.gz",
+    "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
   }
 }
