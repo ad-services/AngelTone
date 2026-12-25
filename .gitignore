@@ -9,3 +9,6 @@ __pycache__/
 
 *.exe
 main.py.py
+
+release/
+.ruff_cache/

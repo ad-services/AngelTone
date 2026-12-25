@@ -17,10 +17,12 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['requests', 'update_manager', 'updater_engine', 'version_checker'],
     noarchive=False,
     optimize=0,
 )
+# Exclude Finder metadata from all collected packages.
+a.datas = [entry for entry in a.datas if not entry[0].endswith('.DS_Store')]
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -33,7 +35,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -43,4 +45,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['AngelTone.ico'],
+    version='version_info.txt',
 )

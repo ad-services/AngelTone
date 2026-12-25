@@ -6,6 +6,7 @@ import time
 import queue
 import ipaddress
 import re
+import sys
 
 from ethernet_state import ethernet_state, link_speed
 
@@ -35,7 +36,7 @@ from scapy.contrib.lldp import (
 # CONFIGURATION
 # ==========================================
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 STATE_CHECK_MS = 1000
 TIMEOUT = 90
 
@@ -107,6 +108,8 @@ def get_adapters(state):
             if up and media != 2]
     if not rows:
         return {}, {}
+    if not conf.use_pcap:
+        raise RuntimeError("Install Npcap from npcap.com and restart AngelTone.")
     conf.ifaces.reload()
     def guid(value):
         match = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", str(value))
@@ -135,8 +138,8 @@ def refresh_worker(state):
     try:
         found, speeds = get_adapters(state)
         adapter_messages.put((found, speeds, None, state))
-    except Exception as error:
-        adapter_messages.put(({}, {}, str(error), state))
+    except Exception:
+        adapter_messages.put(({}, {}, "Check Npcap installation and permissions, then refresh.", state))
 
 
 def refresh_adapters(automatic=False, discover_requested=False):
@@ -158,7 +161,7 @@ def refresh_adapters(automatic=False, discover_requested=False):
         return
 
     # Speeds and traffic counters do not trigger a capture interface reload.
-    if (automatic or discover_requested) and state.keys() == last_state:
+    if (automatic or discover_requested) and state.keys() == last_state and (automatic or adapters):
         if discover_requested:
             pending_discovery = False
             discover_button.configure(state="normal")
@@ -172,8 +175,23 @@ def refresh_adapters(automatic=False, discover_requested=False):
     threading.Thread(target=refresh_worker, args=(state,), daemon=True).start()
 
 
+link_lost = False
+
+
 def monitor_ethernet():
-    if not busy and not refreshing:
+    global link_lost
+    if busy and last_state and not cancel_event.is_set():
+        try:
+            current = ethernet_state()
+            selected = adapter_box.get()
+            if not any(up and media != 2 and name == selected and
+                       (key, name, up, media) in (last_state or ())
+                       for key, name, up, media in current):
+                link_lost = True
+                cancel_event.set()
+        except OSError:
+            pass  # A transient OS query error does not invalidate a capture.
+    elif not busy and not refreshing:
         refresh_adapters(automatic=True)
     root.after(STATE_CHECK_MS, monitor_ethernet)
 
@@ -212,17 +230,21 @@ def apply_adapter_refresh(found, speeds, error, state):
 # ==========================================
 
 def decode(value):
-
-    if value is None:
-        return "N/A"
-
     if isinstance(value, bytes):
-        return value.decode(
-            "utf-8",
-            errors="replace"
-        ).strip("\x00")
+        value = value[:1024].decode("utf-8", errors="replace")
+    if not isinstance(value, (str, int)):
+        return "N/A"
+    text = "".join(ch if ch.isprintable() else " " for ch in str(value)[:256])
+    return " ".join(text.split()) or "N/A"
 
-    return str(value)
+
+def valid_ip(value):
+    if not isinstance(value, (str, bytes)) or len(value) > 45 or "%" in str(value):
+        return "N/A"
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return "N/A"
 
 
 def extract(packet, layer, field):
@@ -243,14 +265,14 @@ def get_cdp_ip(packet):
 
     if layer is not None:
 
-        for address in getattr(layer, "addr", []):
+        for address in (getattr(layer, "addr", None) or [])[:16]:
 
             value = getattr(
                 address, "addr", None
             )
 
-            if value:
-                return decode(value)
+            if valid_ip(value) != "N/A":
+                return valid_ip(value)
 
     return "N/A"
 
@@ -269,19 +291,25 @@ def get_lldp_ip(packet):
             None
         )
 
-        try:
-            return str(
-                ipaddress.ip_address(value)
-            )
-
-        except (ValueError, TypeError):
-            pass
-
+        return valid_ip(value)
     return "N/A"
 
 
 def parse_packet(packet):
+    try:
+        result = _parse_fields(packet)
+        if not result or result["Port"] == "N/A":
+            return None
+        vlan = result["VLAN"]
+        if not (vlan.isascii() and vlan.isdecimal() and 1 <= int(vlan) <= 4094):
+            result["VLAN"] = "N/A"
+        return result
+    except Exception:
+        # Dissector failures are local to this advertisement. Keep listening.
+        return None
 
+
+def _parse_fields(packet):
     if packet.haslayer(CDPMsgPortID):
 
         return {
@@ -330,7 +358,11 @@ def parse_packet(packet):
 # CAPTURE ENGINE
 # ==========================================
 
+active_sniffer = None
+
+
 def capture(adapter):
+    global active_sniffer
 
     found = None
     ready = threading.Event()
@@ -355,14 +387,16 @@ def capture(adapter):
             filter=CAPTURE_FILTER,
             stop_filter=check_packet,
             started_callback=ready.set,
-            store=False
+            store=False, timeout=TIMEOUT
         )
 
+        active_sniffer = sniffer
         sniffer.start()
 
         end_time = time.monotonic() + TIMEOUT
         stop_requested = False
 
+        stop_deadline = None
         while sniffer.thread.is_alive():
 
             should_stop = (
@@ -370,6 +404,11 @@ def capture(adapter):
                 or time.monotonic() >= end_time
             )
 
+            if should_stop:
+                if stop_deadline is None:
+                    stop_deadline = time.monotonic() + 2
+                if time.monotonic() >= stop_deadline:
+                    raise TimeoutError("Driver stalled")
             if (
                 should_stop
                 and ready.is_set()
@@ -415,11 +454,11 @@ def capture(adapter):
                 YELLOW
             ))
 
-    except Exception as error:
+    except Exception:
 
         messages.put((
             None,
-            f"Error: {error}",
+            "Capture failed. Check Ethernet and Npcap permissions, then retry.",
             RED
         ))
 
@@ -432,6 +471,10 @@ def finish(data, message, color):
     global busy
 
     busy = False
+    if link_lost:
+        data, message, color = None, "Ethernet disconnected. Reconnect and refresh.", YELLOW
+    elif cancel_event.is_set():
+        data, message, color = None, "Discovery cancelled", GRAY
 
     if data:
 
@@ -515,7 +558,7 @@ def discover():
 
 def start_capture():
 
-    global busy, deadline
+    global busy, deadline, link_lost
 
     if busy or refreshing:
         return
@@ -531,6 +574,10 @@ def start_capture():
 
         return
 
+    if active_sniffer and active_sniffer.thread and active_sniffer.thread.is_alive():
+        status.configure(text="Capture driver busy. Wait or restart AngelTone.", text_color=RED)
+        return
+    link_lost = False
     cancel_event.clear()
     busy = True
 
@@ -977,7 +1024,11 @@ ctk.CTkLabel(
 
 root.protocol("WM_DELETE_WINDOW", close_app)
 
-root.after(100, update_interface)
-root.after(50, monitor_ethernet)
-
-root.mainloop()
+if "--smoke-test" in sys.argv:
+    root.withdraw()
+    root.update_idletasks()
+    root.destroy()
+else:
+    root.after(100, update_interface)
+    root.after(50, monitor_ethernet)
+    root.mainloop()

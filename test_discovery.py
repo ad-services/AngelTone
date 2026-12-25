@@ -93,3 +93,102 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(result["Protocol"], protocol)
             self.assertEqual(result["Port"], "Gi1")
             self.assertEqual(result["Switch IP"], "192.0.2.1")
+
+    def packet(self, port=b"Gi1", vlan=20, ip="192.0.2.9"):
+        a = self.app
+        layers = {a.CDPMsgPortID: SimpleNamespace(iface=port),
+                  a.CDPMsgNativeVLAN: SimpleNamespace(vlan=vlan),
+                  a.CDPMsgAddr: SimpleNamespace(addr=[SimpleNamespace(addr=ip)])}
+        return SimpleNamespace(haslayer=layers.__contains__, getlayer=layers.get)
+
+    def test_bad_packet(self):
+        for p in [None, object(), self.packet(None), self.packet(b"\0\r\n")]:
+            self.assertIsNone(self.app.parse_packet(p))
+
+    def test_invalid_address_and_vlan(self):
+        data = self.app.parse_packet(self.packet(ip="example.invalid", vlan=4095))
+        for key in ("VLAN", "Switch IP", "Switch", "Platform"):
+            self.assertEqual(data[key], "N/A")
+
+    def test_untrusted_strings(self):
+        data = self.app.parse_packet(self.packet(b"Port\n\x00\xff" + b"a"*5000))
+        self.assertLessEqual(len(data["Port"]), 256)
+        self.assertTrue(data["Port"].isprintable())
+
+    def test_invalid_lldp(self):
+        a = self.app
+        layers = {a.LLDPDUPortID: SimpleNamespace(id=b"Port 2"),
+                  a.LLDPDUManagementAddress: SimpleNamespace(management_address=b"bad")}
+        packet = SimpleNamespace(haslayer=layers.__contains__, getlayer=layers.get)
+        self.assertEqual(a.parse_packet(packet)["Switch IP"], "N/A")
+
+    def test_npcap_missing(self):
+        a = self.app
+        a.conf.use_pcap = False
+        a.refresh_worker({UP: 10})
+        a.update_interface()
+        self.assertIn("Npcap", a.status.configure.call_args.kwargs["text"])
+        self.assertFalse(a.busy)
+        a.conf.ifaces.reload.assert_not_called()
+
+    def test_multiple_adapters_and_reconnect(self):
+        a = self.app
+        second = "12345678-1234-1234-1234-123456789012"
+        a.conf.ifaces.values.return_value.append(SimpleNamespace(guid=second))
+        self.assertEqual(a.get_adapters({(GUID, "Ethernet", False, 2): 0}), ({}, {}))
+        found, _ = a.get_adapters({UP: 1000, (second,"Ethernet 2",True,1): 1000})
+        self.assertEqual(len(found), 2)
+
+    def test_disconnect_cancels(self):
+        a = self.app
+        a.busy = True
+        a.last_state = frozenset([UP])
+        a.ethernet_state.return_value = {}
+        a.monitor_ethernet()
+        self.assertTrue(a.cancel_event.is_set())
+        a.finish(None, "", "")
+        self.assertIn("disconnected", a.status.configure.call_args.kwargs["text"])
+
+    def test_timeout_and_repeated_capture_cleanup(self):
+        a = self.app
+        a.TIMEOUT = 0
+        for _ in range(3):
+            sniffer = a.AsyncSniffer.return_value
+            sniffer.thread.is_alive.side_effect = [True, False]
+            with patch.object(a.time, "sleep"):
+                a.capture("simulated")
+            self.assertFalse(a.AsyncSniffer.call_args.kwargs["store"])
+            self.assertIn("No CDP", a.messages.get_nowait()[1])
+        self.assertEqual(sniffer.stop.call_count, 3)
+        self.assertEqual(sniffer.join.call_count, 3)
+
+    def test_stalled_driver_is_bounded(self):
+        a = self.app
+        a.cancel_event.set()
+        a.threading.Event.return_value.is_set.return_value = False
+        with patch.object(a.time, "monotonic", side_effect=[0, 0, 0, 3]), patch.object(a.time, "sleep"):
+            a.capture("simulated")
+        self.assertIn("Capture failed", a.messages.get_nowait()[1])
+        a.adapters = {"Ethernet": "simulated"}
+        a.start_capture()
+        self.assertFalse(a.busy)
+
+    def test_cancel(self):
+        a = self.app
+        a.cancel_discovery()
+        a.AsyncSniffer.return_value.thread.is_alive.return_value = False
+        a.capture("simulated")
+        self.assertIn("cancelled", a.messages.get_nowait()[1])
+
+    def test_clipboard(self):
+        a = self.app
+        a.results = {"Port": Mock(), "Switch": Mock()}
+        a.results["Port"].get.return_value = "Gi1"
+        a.results["Switch"].get.return_value = "example-switch"
+        a.copy_results()
+        a.root.clipboard_append.assert_called_once_with("Port: Gi1\nSwitch: example-switch")
+
+    def test_version(self):
+        info = Path(__file__).with_name("version_info.txt").read_text()
+        self.assertIn("ProductVersion','" + self.app.VERSION + "'", info)
+        self.assertIn("filevers=(" + self.app.VERSION.replace(".", ",") + ",0)", info)
