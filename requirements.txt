@@ -1,0 +1,6 @@
+customtkinter>=5.2.0
+scapy>=2.5.0
+# Windows capture also requires the Npcap driver.
+# Standalone update utilities
+requests>=2.25.1
+packaging>=21.0

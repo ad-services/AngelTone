@@ -5,9 +5,9 @@ import threading
 import time
 import queue
 import ipaddress
-import subprocess
-import json
 import re
+
+from ethernet_state import ethernet_state, link_speed
 
 from scapy.all import AsyncSniffer, conf, load_contrib
 
@@ -35,22 +35,20 @@ from scapy.contrib.lldp import (
 # CONFIGURATION
 # ==========================================
 
-VERSION = "0.4.4"
-AUTO_REFRESH_MS = 5000
+VERSION = "0.5.0"
+STATE_CHECK_MS = 1000
 TIMEOUT = 90
 
-BG = "#0B1522"
-PANEL = "#132233"
-SURFACE = "#192C40"
-BORDER = "#30475E"
-BLUE = "#087DDA"
-BLUE_HOVER = "#0969B7"
-CYAN = "#38BDF8"
-WHITE = "#F1F5F9"
-GRAY = "#9CB0C4"
-GREEN = "#4ADE80"
-YELLOW = "#FBBF24"
-RED = "#F87171"
+BG = "#080808"
+PANEL = "#151515"
+SURFACE = "#1C1C1C"
+BORDER = "#303030"
+WHITE = "#F5F5F5"
+GRAY = "#A0A0A0"
+SILVER = "#D4D4D4"
+# Keep the existing status handlers on the monochrome palette.
+CYAN = GREEN = SILVER
+YELLOW = RED = WHITE
 
 CAPTURE_FILTER = (
     "ether dst 01:00:0c:cc:cc:cc "
@@ -68,53 +66,47 @@ busy = False
 # ==========================================
 
 ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
+
 
 root = ctk.CTk()
-root.title(f"AngelTone v{VERSION}")
+root.title(f"A v{VERSION}")
+# Override CustomTkinter's delayed default window icon.
+root.iconbitmap()
+window_icon = tk.PhotoImage(width=16, height=16)
+for y in range(14):
+    left = 6 - y // 2
+    window_icon.put(SILVER, to=(left, y + 1, left + 3, y + 2))
+    window_icon.put(WHITE, to=(13 - left, y + 1, 16 - left, y + 2))
+window_icon.put(SILVER, to=(6, 10, 12, 12))
+root.iconphoto(False, window_icon)
 root.configure(fg_color=BG)
+root.option_add("*highlightColor", SILVER)
+root.option_add("*highlightBackground", BORDER)
 
-window_width = 620
-window_height = min(
-    780, root.winfo_screenheight() - 100
-)
-
-root.geometry(
-    f"{window_width}x{window_height}"
-)
-
-root.minsize(500, 500)
+# CustomTkinter geometry uses logical units, screen height uses pixels.
+screen_height = int(root.winfo_screenheight() / root._get_window_scaling())
+window_height = max(360, min(540, screen_height - 90))
+root.geometry(f"540x{window_height}")
+root.minsize(460, 360)
 
 root.grid_columnconfigure(0, weight=1)
 root.grid_rowconfigure(0, weight=1)
 
 # ==========================================
-# NETWORK ADAPTERS
+# ETHERNET ADAPTERS
 # ==========================================
 
 NO_ETHERNET = "No Ethernet connected"
 adapters = {}
+last_state = None
+pending_discovery = False
 
 
-def get_adapters():
-    command = (
-        "$ErrorActionPreference = 'Stop'; "
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "Get-NetAdapter -Physical | "
-        "Where-Object { $_.Status -eq 'Up' -and "
-        "([string]$_.MediaType -eq '802.3' -or "
-        "[string]$_.NdisPhysicalMedium -eq '802.3') } | "
-        "Select-Object Name, InterfaceGuid, LinkSpeed | ConvertTo-Json -Compress"
-    )
-    output = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True, text=True, encoding="utf-8-sig",
-        errors="replace", timeout=10, check=True,
-        creationflags=subprocess.CREATE_NO_WINDOW
-    ).stdout.strip()
-    rows = json.loads(output) if output else []
-    if isinstance(rows, dict):
-        rows = [rows]
+def get_adapters(state):
+    rows = [(key, name, speed) for (key, name, up, media), speed in state.items()
+            if up and media != 2]
+    if not rows:
+        return {}, {}
     conf.ifaces.reload()
     def guid(value):
         match = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", str(value))
@@ -126,11 +118,10 @@ def get_adapters():
             interfaces[key] = iface
     found = {}
     speeds = {}
-    for row in rows:
-        key = guid(row.get("InterfaceGuid"))
+    for key, name, speed in rows:
         if key in interfaces:
-            found[row["Name"]] = interfaces[key]
-            speeds[row["Name"]] = row.get("LinkSpeed") or "Unknown speed"
+            found[name] = interfaces[key]
+            speeds[name] = link_speed(speed)
     if rows and not found:
         raise RuntimeError("Connected Ethernet not found in Npcap")
     return found, speeds
@@ -138,60 +129,82 @@ def get_adapters():
 
 adapter_messages = queue.Queue()
 refreshing = False
-adapter_speeds = {}
 
 
-def refresh_worker(start_discovery, automatic):
+def refresh_worker(state):
     try:
-        found, speeds = get_adapters()
-        adapter_messages.put((found, speeds, None, start_discovery, automatic))
+        found, speeds = get_adapters(state)
+        adapter_messages.put((found, speeds, None, state))
     except Exception as error:
-        adapter_messages.put(({}, {}, str(error), start_discovery, automatic))
+        adapter_messages.put(({}, {}, str(error), state))
 
 
-def refresh_adapters(start_discovery=False, automatic=False):
-    global refreshing
-    if busy or refreshing:
+def refresh_adapters(automatic=False, discover_requested=False):
+    global refreshing, pending_discovery
+    if busy:
         return
+    if discover_requested:
+        pending_discovery = True
+        discover_button.configure(state="disabled")
+        status.configure(text="Checking Ethernet adapters...", text_color=CYAN)
+    if refreshing:
+        return
+    try:
+        state = ethernet_state()
+    except OSError as error:
+        pending_discovery = False
+        discover_button.configure(state="normal")
+        status.configure(text=f"Ethernet check failed: {error}", text_color=RED)
+        return
+
+    # Speeds and traffic counters do not trigger a capture interface reload.
+    if (automatic or discover_requested) and state.keys() == last_state:
+        if discover_requested:
+            pending_discovery = False
+            discover_button.configure(state="normal")
+            start_capture()
+        return
+
     refreshing = True
     refresh_button.configure(state="disabled", text="Checking...")
-    discover_button.configure(state="disabled")
     if not automatic:
         status.configure(text="Checking Ethernet adapters...", text_color=CYAN)
-    threading.Thread(target=refresh_worker, args=(start_discovery, automatic), daemon=True).start()
+    threading.Thread(target=refresh_worker, args=(state,), daemon=True).start()
 
 
-def auto_refresh():
+def monitor_ethernet():
     if not busy and not refreshing:
         refresh_adapters(automatic=True)
-    root.after(AUTO_REFRESH_MS, auto_refresh)
+    root.after(STATE_CHECK_MS, monitor_ethernet)
 
 
-def apply_adapter_refresh(found, speeds, error, start_discovery, automatic):
-    global adapters, refreshing, adapter_speeds
+def apply_adapter_refresh(found, speeds, error, state):
+    global adapters, refreshing, last_state, pending_discovery
+    start_discovery = pending_discovery
+    pending_discovery = False
+    last_state = frozenset(state)
     refreshing = False
     refresh_button.configure(state="normal", text="Refresh")
     discover_button.configure(state="normal")
     if error:
-        if not automatic:
-            status.configure(text=f"Adapter refresh failed: {error}", text_color=RED)
+        adapters = {}
+        adapter_box.configure(values=[NO_ETHERNET])
+        adapter_box.set(NO_ETHERNET)
+        status.configure(text=f"Adapter refresh failed: {error}", text_color=RED)
         return
     previous = adapter_box.get()
-    changed = set(adapters) != set(found) or adapter_speeds != speeds
     adapters = found
-    adapter_speeds = speeds
     names = list(adapters)
     selected = previous if previous in adapters else (names[0] if names else NO_ETHERNET)
-    if changed or previous != selected or not automatic:
-        adapter_box.configure(values=names or [NO_ETHERNET])
-        adapter_box.set(selected)
-        status.configure(text=f"{selected} connected | {speeds[selected]}" if names else NO_ETHERNET,
-                         text_color=GREEN if names else YELLOW)
+    adapter_box.configure(values=names or [NO_ETHERNET])
+    adapter_box.set(selected)
+    status.configure(text=f"{selected} connected | {speeds[selected]}" if names else NO_ETHERNET,
+                     text_color=GREEN if names else YELLOW)
     if start_discovery and names:
         if previous not in adapters and len(names) > 1:
             status.configure(text="Select an Ethernet adapter and press Discover", text_color=YELLOW)
             return
-        start_capture()
+        discover()  # Recheck the link after the background reload.
 
 
 # ==========================================
@@ -497,7 +510,7 @@ def update_interface():
 
 
 def discover():
-    refresh_adapters(start_discovery=True)
+    refresh_adapters(discover_requested=True)
 
 
 def start_capture():
@@ -512,7 +525,7 @@ def start_capture():
     if selected not in adapters:
 
         status.configure(
-            text="Select a network adapter",
+            text="Select a network adapter" if adapters else "No Ethernet adapter available. Try Refresh.",
             text_color=YELLOW
         )
 
@@ -589,115 +602,52 @@ def close_app():
 # ==========================================
 
 content = ctk.CTkScrollableFrame(
-    root,
-    fg_color=BG,
-    corner_radius=0,
-    scrollbar_button_color=BORDER
+    root, fg_color=BG, corner_radius=0,
+    scrollbar_button_color=SURFACE, scrollbar_button_hover_color=BORDER
 )
+content.grid(row=0, column=0, sticky="nsew", padx=16)
 
-content.grid(
-    row=0,
-    column=0,
-    sticky="nsew",
-    padx=16,
-    pady=(8, 0)
-)
+
+def layout_scrollbar(first, last):
+    bar = content._scrollbar
+    bar.set(first, last)
+    if float(last) - float(first) >= 1:
+        bar.grid_remove()
+    elif not bar.winfo_manager():
+        bar.grid()
+
+
+content._parent_canvas.configure(yscrollcommand=layout_scrollbar)
 
 # ==========================================
 # HEADER
 # ==========================================
 
-header = ctk.CTkFrame(
-    content,
-    fg_color="transparent"
-)
+header = ctk.CTkFrame(content, fg_color="transparent")
+header.pack(fill="x", pady=(12, 10))
 
-header.pack(
-    fill="x",
-    padx=8,
-    pady=(5, 10)
-)
+# Draw the mark in the scaled frame's actual pixel bounds.
+mark = ctk.CTkFrame(header, width=32, height=28, fg_color=BG)
+mark.pack(side="left", padx=(0, 10))
+logo = tk.Canvas(mark, bg=BG, highlightthickness=0, borderwidth=0)
+logo.place(relwidth=1, relheight=1)
 
-logo = tk.Canvas(
-    header,
-    width=62,
-    height=58,
-    bg=BG,
-    highlightthickness=0
-)
 
-logo.pack(side="left", padx=(0, 10))
+def draw_logo(event):
+    logo.delete("all")
+    for color, points in (
+        (WHITE, ((0, .96), (.42, .04), (.61, .04), (.20, .96))),
+        (SILVER, ((.52, .26), (.62, .04), (1, .96), (.80, .96))),
+        (GRAY, ((.36, .83), (.44, .65), (.70, .65), (.78, .83))),
+    ):
+        coords = [(x * event.width, y * event.height) for x, y in points]
+        logo.create_polygon(coords, fill=color, outline="")
 
-logo.create_polygon(
-    4, 51,
-    26, 7,
-    38, 7,
-    16, 51,
-    fill=BLUE,
-    outline=""
-)
 
-logo.create_polygon(
-    26, 7,
-    38, 7,
-    59, 51,
-    46, 51,
-    fill=CYAN,
-    outline=""
-)
-
-logo.create_polygon(
-    19, 36,
-    45, 36,
-    50, 45,
-    15, 45,
-    fill=WHITE,
-    outline=""
-)
-
-brand = ctk.CTkFrame(
-    header,
-    fg_color="transparent"
-)
-
-brand.pack(side="left", fill="x", expand=True)
-
-brand_name = ctk.CTkFrame(
-    brand,
-    fg_color="transparent"
-)
-
-brand_name.pack(anchor="w")
-
+logo.bind("<Configure>", draw_logo)
 ctk.CTkLabel(
-    brand_name,
-    text="Angel",
-    font=("Segoe UI", 30, "bold"),
-    text_color=WHITE
+    header, text="Network Port Discovery", font=("Segoe UI", 17, "bold"), text_color=WHITE
 ).pack(side="left")
-
-ctk.CTkLabel(
-    brand_name,
-    text="Tone",
-    font=("Segoe UI", 30, "bold"),
-    text_color=CYAN
-).pack(side="left")
-
-ctk.CTkLabel(
-    brand,
-    text="NETWORK PORT DISCOVERY",
-    font=("Segoe UI", 11, "bold"),
-    text_color=GRAY,
-    height=20
-).pack(anchor="w")
-
-ctk.CTkLabel(
-    brand,
-    text="Connect. Discover. Identify.",
-    font=("Segoe UI", 12),
-    text_color=GRAY,
-    height=20
-).pack(anchor="w")
 
 # ==========================================
 # NETWORK ADAPTER
@@ -708,65 +658,58 @@ adapter_panel = ctk.CTkFrame(
     fg_color=PANEL,
     border_color=BORDER,
     border_width=1,
-    corner_radius=10
+    corner_radius=6
 )
 
 adapter_panel.pack(
     fill="x",
-    padx=5,
     pady=(0, 10)
 )
 
 ctk.CTkLabel(
     adapter_panel,
     text="Network Adapter",
-    font=("Segoe UI", 12, "bold"),
+    font=("Segoe UI", 14, "bold"),
     text_color=WHITE,
     height=22
 ).pack(
     anchor="w",
-    padx=14,
-    pady=(6, 2)
+    padx=12,
+    pady=(10, 5)
 )
 
 adapter_row = ctk.CTkFrame(adapter_panel, fg_color="transparent")
-adapter_row.pack(fill="x", padx=12, pady=(2, 8))
+adapter_row.pack(fill="x", padx=12, pady=(0, 12))
 
+adapter_border = ctk.CTkFrame(adapter_row, fg_color=BORDER, corner_radius=6)
 adapter_box = ctk.CTkOptionMenu(
-    adapter_row,
+    adapter_border,
     values=[NO_ETHERNET],
     fg_color=SURFACE,
     button_color=BORDER,
-    button_hover_color=BLUE,
+    button_hover_color="#424242",
+    dynamic_resizing=False,
     dropdown_fg_color=PANEL,
-    dropdown_hover_color=SURFACE,
+    dropdown_hover_color=BORDER,
+    dropdown_text_color=WHITE,
+    dropdown_font=("Segoe UI", 12),
+    text_color_disabled=GRAY,
     text_color=WHITE,
     font=("Segoe UI", 12),
-    height=34,
-    corner_radius=7
+    height=30,
+    corner_radius=5
 )
-
-adapter_box.pack(side="left", fill="x", expand=True)
 
 refresh_button = ctk.CTkButton(
     adapter_row, text="Refresh", command=refresh_adapters,
-    width=85, height=34, fg_color=SURFACE, hover_color=BORDER,
-    border_color=BORDER, border_width=1, corner_radius=7,
-    font=("Segoe UI", 12, "bold")
+    width=90, height=32, fg_color=SURFACE, hover_color=BORDER,
+    border_color=BORDER, border_width=1, corner_radius=6,
+    text_color=WHITE, text_color_disabled=GRAY,
+    font=("Segoe UI", 12)
 )
 refresh_button.pack(side="right", padx=(8, 0))
-
-if adapters:
-
-    ethernet = next(
-        (
-            name for name in adapters
-            if "ethernet" in name.lower()
-        ),
-        next(iter(adapters))
-    )
-
-    adapter_box.set(ethernet)
+adapter_border.pack(side="left", fill="x", expand=True)
+adapter_box.pack(fill="x", padx=1, pady=1)
 
 # ==========================================
 # ACTION BUTTONS
@@ -779,7 +722,6 @@ actions = ctk.CTkFrame(
 
 actions.pack(
     fill="x",
-    padx=5,
     pady=(0, 8)
 )
 
@@ -790,12 +732,13 @@ discover_button = ctk.CTkButton(
     actions,
     text="Discover",
     command=discover,
-    font=("Segoe UI", 15, "bold"),
-    fg_color=BLUE,
-    hover_color=BLUE_HOVER,
-    text_color=WHITE,
-    corner_radius=8,
-    height=43
+    font=("Segoe UI", 14, "bold"),
+    fg_color=SILVER,
+    hover_color=WHITE,
+    text_color="#000000",
+    text_color_disabled="#555555",
+    corner_radius=6,
+    height=34
 )
 
 discover_button.grid(
@@ -809,14 +752,15 @@ cancel_button = ctk.CTkButton(
     actions,
     text="Cancel",
     command=cancel_discovery,
-    font=("Segoe UI", 14, "bold"),
+    text_color_disabled=GRAY,
+    font=("Segoe UI", 13),
     fg_color=SURFACE,
     hover_color=BORDER,
     border_color=BORDER,
     border_width=1,
     text_color=WHITE,
-    corner_radius=8,
-    height=43,
+    corner_radius=6,
+    height=34,
     state="disabled"
 )
 
@@ -838,24 +782,18 @@ status_row = ctk.CTkFrame(
 
 status_row.pack(
     fill="x",
-    padx=8,
     pady=(0, 3)
 )
 
 status = ctk.CTkLabel(
     status_row,
     text="Ready to discover",
-    text_color=GRAY,
+    text_color=WHITE,
     font=("Segoe UI", 12),
-    wraplength=320,
+    anchor="w",
+    height=22,
+    wraplength=310,
     justify="left"
-)
-
-status.pack(
-    side="left",
-    fill="x",
-    expand=True,
-    anchor="w"
 )
 
 state_label = ctk.CTkLabel(
@@ -863,25 +801,26 @@ state_label = ctk.CTkLabel(
     text="Ready",
     text_color=GRAY,
     fg_color=SURFACE,
-    corner_radius=10,
+    corner_radius=6,
+    height=22,
     width=95,
     font=("Segoe UI", 11, "bold")
 )
 
 state_label.pack(side="right")
+status.pack(side="left", fill="x", expand=True)
 
 progress = ctk.CTkProgressBar(
     content,
     fg_color=SURFACE,
-    progress_color=CYAN,
-    height=7,
+    progress_color=SILVER,
+    height=5,
     corner_radius=4
 )
 
 progress.pack(
     fill="x",
-    padx=8,
-    pady=(3, 12)
+    pady=(3, 10)
 )
 
 progress.set(0)
@@ -895,54 +834,24 @@ panel = ctk.CTkFrame(
     fg_color=PANEL,
     border_color=BORDER,
     border_width=1,
-    corner_radius=10
+    corner_radius=6
 )
 
 panel.pack(
     fill="x",
-    padx=5,
-    pady=(0, 8)
+    pady=(0, 5)
 )
-
-panel_header = ctk.CTkFrame(
-    panel,
-    fg_color="transparent"
-)
-
-panel_header.pack(
-    fill="x",
-    padx=14,
-    pady=(8, 4)
-)
-
-ctk.CTkFrame(
-    panel_header,
-    fg_color=CYAN,
-    width=4,
-    height=20,
-    corner_radius=2
-).pack(side="left", padx=(0, 9))
 
 ctk.CTkLabel(
-    panel_header,
-    text="Results",
-    font=("Segoe UI", 17, "bold"),
-    text_color=WHITE
-).pack(side="left")
+    panel, text="Results", height=22,
+    font=("Segoe UI", 14, "bold"), text_color=WHITE
+).pack(anchor="w", padx=12, pady=(10, 4))
 
 results = {}
 
-fields = [
-    ("SW", "Switch"),
-    ("PT", "Port"),
-    ("IP", "Switch IP"),
-    ("HW", "Platform"),
-    ("VL", "VLAN"),
-    ("PR", "Protocol")
-]
+fields = ["Switch", "Port", "Switch IP", "Platform", "VLAN", "Protocol"]
 
-for index, (symbol, field) in enumerate(fields):
-
+for index, field in enumerate(fields):
     results[field] = tk.StringVar(value="—")
 
     row = ctk.CTkFrame(
@@ -952,38 +861,25 @@ for index, (symbol, field) in enumerate(fields):
 
     row.pack(
         fill="x",
-        padx=14,
+        padx=12,
         pady=2
     )
 
     ctk.CTkLabel(
-        row,
-        text=symbol,
-        width=32,
-        height=23,
-        fg_color=SURFACE,
-        corner_radius=5,
-        text_color=CYAN,
-        font=("Segoe UI", 10, "bold")
-    ).pack(side="left", padx=(0, 10))
-
-    ctk.CTkLabel(
-        row,
-        text=field,
-        font=("Segoe UI", 12),
-        text_color=GRAY,
-        height=24
+        row, text=field, width=106, anchor="w", height=22,
+        font=("Segoe UI", 13), text_color=GRAY
     ).pack(side="left")
 
-    ctk.CTkLabel(
-        row,
-        textvariable=results[field],
-        font=("Segoe UI", 12, "bold"),
-        text_color=CYAN if field == "Port" else WHITE,
-        wraplength=240,
-        justify="right",
-        height=24
-    ).pack(side="right", padx=3)
+    value_label = ctk.CTkLabel(
+        row, textvariable=results[field], anchor="e", justify="right", height=22,
+        font=("Segoe UI", 13, "bold"),
+        text_color=WHITE,
+        wraplength=280
+    )
+    value_label.pack(side="left", fill="x", expand=True)
+    row.bind("<Configure>", lambda event, label=value_label: label.configure(
+        wraplength=max(100, int(event.width / label._get_widget_scaling()) - 112)
+    ))
 
     if index < len(fields) - 1:
 
@@ -993,52 +889,39 @@ for index, (symbol, field) in enumerate(fields):
             fg_color=BORDER
         ).pack(
             fill="x",
-            padx=14,
+            padx=12,
             pady=1
         )
 
 ctk.CTkFrame(
     panel,
-    height=7,
+    height=9,
     fg_color="transparent"
 ).pack()
 
 # ==========================================
-# FIXED COPY RESULTS
+# COPY RESULTS
 # ==========================================
 
-bottom_actions = ctk.CTkFrame(
-    root,
-    fg_color=BG,
-    corner_radius=0
-)
-
-bottom_actions.grid(
-    row=1,
-    column=0,
-    sticky="ew"
-)
-
 copy_button = ctk.CTkButton(
-    bottom_actions,
+    content,
     text="Copy Results",
     command=copy_results,
-    font=("Segoe UI", 14, "bold"),
+    font=("Segoe UI", 13),
     fg_color=SURFACE,
     hover_color=BORDER,
     border_color=BORDER,
     border_width=1,
     text_color=WHITE,
     text_color_disabled=GRAY,
-    corner_radius=8,
-    height=42,
+    corner_radius=6,
+    height=34,
     state="disabled"
 )
 
 copy_button.pack(
     fill="x",
-    padx=25,
-    pady=(8, 10)
+    pady=(4, 10)
 )
 
 # ==========================================
@@ -1052,7 +935,7 @@ footer = ctk.CTkFrame(
 )
 
 footer.grid(
-    row=2,
+    row=1,
     column=0,
     sticky="ew"
 )
@@ -1063,25 +946,29 @@ ctk.CTkFrame(
     fg_color=BORDER
 ).pack(fill="x")
 
-ctk.CTkLabel(
+footer_content = ctk.CTkFrame(
     footer,
-    text="Developed by Angel Avila  |  © 2026",
+    fg_color="transparent"
+)
+footer_content.pack(fill="x", padx=16, pady=4)
+
+ctk.CTkLabel(
+    footer_content,
+    text="A&D Services | © 2026",
     font=("Segoe UI", 11),
     text_color=GRAY
 ).pack(
     side="left",
-    padx=18,
-    pady=10
+    padx=(0, 20)
 )
 
 ctk.CTkLabel(
-    footer,
+    footer_content,
     text=f"v{VERSION}",
     font=("Segoe UI", 11, "bold"),
-    text_color=CYAN
+    text_color=GRAY
 ).pack(
-    side="right",
-    padx=18
+    side="right"
 )
 
 # ==========================================
@@ -1091,7 +978,6 @@ ctk.CTkLabel(
 root.protocol("WM_DELETE_WINDOW", close_app)
 
 root.after(100, update_interface)
-root.after(50, refresh_adapters)
-root.after(AUTO_REFRESH_MS, auto_refresh)
+root.after(50, monitor_ethernet)
 
 root.mainloop()
