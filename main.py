@@ -35,7 +35,8 @@ from scapy.contrib.lldp import (
 # CONFIGURATION
 # ==========================================
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
+AUTO_REFRESH_MS = 5000
 TIMEOUT = 90
 
 BG = "#0B1522"
@@ -103,7 +104,7 @@ def get_adapters():
         "Where-Object { $_.Status -eq 'Up' -and "
         "([string]$_.MediaType -eq '802.3' -or "
         "[string]$_.NdisPhysicalMedium -eq '802.3') } | "
-        "Select-Object Name, InterfaceGuid | ConvertTo-Json -Compress"
+        "Select-Object Name, InterfaceGuid, LinkSpeed | ConvertTo-Json -Compress"
     )
     output = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
@@ -124,52 +125,68 @@ def get_adapters():
         if key:
             interfaces[key] = iface
     found = {}
+    speeds = {}
     for row in rows:
         key = guid(row.get("InterfaceGuid"))
         if key in interfaces:
             found[row["Name"]] = interfaces[key]
+            speeds[row["Name"]] = row.get("LinkSpeed") or "Unknown speed"
     if rows and not found:
         raise RuntimeError("Connected Ethernet not found in Npcap")
-    return found
+    return found, speeds
 
 
 adapter_messages = queue.Queue()
 refreshing = False
+adapter_speeds = {}
 
 
-def refresh_worker(start_discovery):
+def refresh_worker(start_discovery, automatic):
     try:
-        adapter_messages.put((get_adapters(), None, start_discovery))
+        found, speeds = get_adapters()
+        adapter_messages.put((found, speeds, None, start_discovery, automatic))
     except Exception as error:
-        adapter_messages.put(({}, str(error), start_discovery))
+        adapter_messages.put(({}, {}, str(error), start_discovery, automatic))
 
 
-def refresh_adapters(start_discovery=False):
+def refresh_adapters(start_discovery=False, automatic=False):
     global refreshing
     if busy or refreshing:
         return
     refreshing = True
     refresh_button.configure(state="disabled", text="Checking...")
     discover_button.configure(state="disabled")
-    status.configure(text="Checking Ethernet adapters...", text_color=CYAN)
-    threading.Thread(target=refresh_worker, args=(start_discovery,), daemon=True).start()
+    if not automatic:
+        status.configure(text="Checking Ethernet adapters...", text_color=CYAN)
+    threading.Thread(target=refresh_worker, args=(start_discovery, automatic), daemon=True).start()
 
 
-def apply_adapter_refresh(found, error, start_discovery):
-    global adapters, refreshing
+def auto_refresh():
+    if not busy and not refreshing:
+        refresh_adapters(automatic=True)
+    root.after(AUTO_REFRESH_MS, auto_refresh)
+
+
+def apply_adapter_refresh(found, speeds, error, start_discovery, automatic):
+    global adapters, refreshing, adapter_speeds
     refreshing = False
-    previous = adapter_box.get()
-    adapters = found
-    names = list(adapters)
-    adapter_box.configure(values=names or [NO_ETHERNET])
-    adapter_box.set(previous if previous in adapters else (names[0] if names else NO_ETHERNET))
     refresh_button.configure(state="normal", text="Refresh")
     discover_button.configure(state="normal")
     if error:
-        status.configure(text=f"Adapter refresh failed: {error}", text_color=RED)
+        if not automatic:
+            status.configure(text=f"Adapter refresh failed: {error}", text_color=RED)
         return
-    status.configure(text="Ethernet connected" if names else NO_ETHERNET,
-                     text_color=GREEN if names else YELLOW)
+    previous = adapter_box.get()
+    changed = set(adapters) != set(found) or adapter_speeds != speeds
+    adapters = found
+    adapter_speeds = speeds
+    names = list(adapters)
+    selected = previous if previous in adapters else (names[0] if names else NO_ETHERNET)
+    if changed or previous != selected or not automatic:
+        adapter_box.configure(values=names or [NO_ETHERNET])
+        adapter_box.set(selected)
+        status.configure(text=f"{selected} connected | {speeds[selected]}" if names else NO_ETHERNET,
+                         text_color=GREEN if names else YELLOW)
     if start_discovery and names:
         if previous not in adapters and len(names) > 1:
             status.configure(text="Select an Ethernet adapter and press Discover", text_color=YELLOW)
@@ -1075,5 +1092,6 @@ root.protocol("WM_DELETE_WINDOW", close_app)
 
 root.after(100, update_interface)
 root.after(50, refresh_adapters)
+root.after(AUTO_REFRESH_MS, auto_refresh)
 
 root.mainloop()
