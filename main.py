@@ -10,27 +10,39 @@ import sys
 
 from ethernet_state import ethernet_state, link_speed
 
-from scapy.all import AsyncSniffer, conf, load_contrib
+capture_loaded = False
 
-load_contrib("cdp")
-load_contrib("lldp")
 
-conf.use_pcap = True
+def load_capture():
+    # Import on the adapter worker. Driver access can require user interaction.
+    global capture_loaded, AsyncSniffer, conf
+    global CDPMsgDeviceID, CDPMsgPortID, CDPMsgPlatform, CDPMsgNativeVLAN, CDPMsgAddr
+    global LLDPDUSystemName, LLDPDUPortID, LLDPDUSystemDescription, LLDPDUManagementAddress
+    if capture_loaded:
+        return
+    from scapy.all import AsyncSniffer, conf, load_contrib
 
-from scapy.contrib.cdp import (
-    CDPMsgDeviceID,
-    CDPMsgPortID,
-    CDPMsgPlatform,
-    CDPMsgNativeVLAN,
-    CDPMsgAddr
-)
+    load_contrib("cdp")
+    load_contrib("lldp")
 
-from scapy.contrib.lldp import (
-    LLDPDUSystemName,
-    LLDPDUPortID,
-    LLDPDUSystemDescription,
-    LLDPDUManagementAddress
-)
+    conf.use_pcap = True
+
+    from scapy.contrib.cdp import (
+        CDPMsgDeviceID,
+        CDPMsgPortID,
+        CDPMsgPlatform,
+        CDPMsgNativeVLAN,
+        CDPMsgAddr
+    )
+
+    from scapy.contrib.lldp import (
+        LLDPDUSystemName,
+        LLDPDUPortID,
+        LLDPDUSystemDescription,
+        LLDPDUManagementAddress
+    )
+    capture_loaded = True
+
 
 # ==========================================
 # CONFIGURATION
@@ -108,7 +120,8 @@ def get_adapters(state):
             if up and media != 2]
     if not rows:
         return {}, {}
-    if not conf.use_pcap:
+    load_capture()
+    if not conf.use_pcap or not conf.use_npcap:
         raise RuntimeError("Install Npcap from npcap.com and restart AngelTone.")
     conf.ifaces.reload()
     def guid(value):

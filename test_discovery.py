@@ -20,6 +20,8 @@ class DiscoveryTests(unittest.TestCase):
         modules["customtkinter"].CTk.return_value.winfo_screenheight.return_value = 900
         with patch.dict(sys.modules, modules):
             spec.loader.exec_module(app)
+            self.assertFalse(app.capture_loaded)
+            app.load_capture()
         app.ethernet_state = Mock(return_value={UP: 1000000000})
         app.threading = Mock()
         app.adapter_box.get.return_value = "Ethernet"

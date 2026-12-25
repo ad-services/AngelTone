@@ -1,6 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
+# Scapy is pure Python. Avoid initializing the host capture driver during
+# PyInstaller 6.22.3's optional Windows DLL search path probing.
+from PyInstaller.building import build_main
+_find_dependencies = build_main.find_binary_dependencies
+
+
+def offline_dependencies(binaries, packages, patterns):
+    safe = [p for p in packages if p.split(".")[0] != "scapy"]
+    return _find_dependencies(binaries, safe, patterns)
+
+
+build_main.find_binary_dependencies = offline_dependencies
 datas = []
 binaries = []
 hiddenimports = ['scapy.contrib.cdp', 'scapy.contrib.lldp']
@@ -22,6 +34,7 @@ a = Analysis(
     optimize=0,
 )
 # Exclude Finder metadata from all collected packages.
+build_main.find_binary_dependencies = _find_dependencies
 a.datas = [entry for entry in a.datas if not entry[0].endswith('.DS_Store')]
 pyz = PYZ(a.pure)
 
