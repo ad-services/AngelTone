@@ -1,0 +1,73 @@
+name: Sign AngelTone with SignPath
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sign:
+    if: >-
+      github.repository_id == '1510793058' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      vars.SIGNPATH_ENABLED == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14.11'
+      - name: Require the approved 0.5.1 source and signing configuration
+        env:
+          ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          if (!$env:ORG -or !$env:PROJECT -or !$env:POLICY) { throw 'SignPath enrollment incomplete' }
+          git diff --exit-code 3d148c6906367c8e79ae5de84b95d68784ac6b61 HEAD -- main.py ethernet_state.py AngelTone.spec AngelTone.ico version_info.txt requirements.lock
+          if ($LASTEXITCODE) { throw 'Review source changes before signing' }
+      - run: python -m venv .venv
+      - run: '.venv/Scripts/python.exe -m pip install --only-binary=:all: --require-hashes -r requirements.lock'
+      - run: .venv/Scripts/python.exe -m unittest -q
+      - run: .venv/Scripts/python.exe -m PyInstaller AngelTone.spec
+      - id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AngelTone-unsigned
+          path: dist/AngelTone.exe
+          retention-days: 1
+          if-no-files-found: error
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+      - name: Require trusted, timestamped Foundation signature and expected metadata
+        run: |
+          $path = 'signed/AngelTone.exe'
+          $sig = Get-AuthenticodeSignature $path
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
+              $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') {
+            throw 'Invalid publisher, timestamp or trust chain'
+          }
+          $v = (Get-Item $path).VersionInfo
+          if ($v.ProductName -ne 'AngelTone' -or $v.ProductVersion -ne '0.5.1') { throw 'Unexpected product' }
+          "$((Get-FileHash $path).Hash.ToLower())  AngelTone.exe" | Set-Content signed/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AngelTone-signed-review
+          path: |
+            signed/AngelTone.exe
+            signed/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
+
