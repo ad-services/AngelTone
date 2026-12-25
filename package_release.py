@@ -37,12 +37,6 @@ def run(*args):
     subprocess.run([python, *args], check=True)
 
 
-def normalize(obj):
-    # PyInstaller rewrites nested code objects to remove absolute paths.
-    return obj.replace(co_consts=tuple(normalize(c) if type(c) is type(obj) else c
-                                      for c in obj.co_consts))
-
-
 require(platform.python_version() == "3.12.10" and sys.prefix != sys.base_prefix
         and platform.machine().upper() == "AMD64", "Use CPython 3.12.10 x64 in a fresh venv")
 require(not git("status", "--porcelain"), "Commit reviewed changes locally before packaging")
@@ -62,17 +56,17 @@ for line in Path("requirements.lock").read_text().splitlines():
                            hashes=[{"alg":"SHA-256", "content":checksum}],
                            purl="pkg:pypi/"+name.replace("_","-")+"@"+v))
 os.environ["SOURCE_DATE_EPOCH"] = git("show","-s","--format=%ct","HEAD")
-run("-m","PyInstaller","--log-level","ERROR","--workpath","build/review",
-    "--distpath","dist/review","AngelTone.spec")
-exe = Path("dist/review/AngelTone.exe")
+run("-m","PyInstaller","--workpath","build/"+commit[:10],
+    "--distpath","dist/"+commit[:10],"AngelTone.spec")
+exe = Path("dist")/commit[:10]/"AngelTone.exe"
 pe = pefile.PE(str(exe))
 fields = pe.FileInfo[0][0].StringTable[0].entries
 require(fields[b"ProductVersion"].decode()==version and fields[b"CompanyName"]==b"A&D Services",
         "Executable metadata mismatch")
 pe.close()
 archive = CArchiveReader(str(exe))
-code = normalize(compile(Path("main.py").read_bytes(),"main.py","exec"))
-require(marshal.dumps(code)==archive.extract("main"), "Entry point bytecode mismatch")
+code = compile(Path("main.py").read_bytes(),"main.py","exec")
+require(marshal.loads(archive.extract("main"))==code, "Entry point bytecode mismatch")
 pyz = archive.open_embedded_archive("PYZ.pyz")
 require(pyz.extract("ethernet_state")==compile(Path("ethernet_state.py").read_bytes(),
         "ethernet_state.py","exec"), "Adapter bytecode mismatch")
