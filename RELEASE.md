@@ -17,3 +17,10 @@ Use Windows x64 and install [Npcap separately](https://npcap.com/#download) unde
 Select the Ethernet adapter and press **Discover**. Allow up to 90 seconds. Results depend on announcements from the connected network equipment. Discovery works offline. Updates are manual.
 
 A&D Services · Built for IT. Built by IT.
+
+
+[Source and documentation](https://github.com/ad-services/angeltone) · [Npcap](https://npcap.com/#download)
+
+Build source: [3d148c6](https://github.com/ad-services/angeltone/commit/3d148c6906367c8e79ae5de84b95d68784ac6b61). The tag adds publication documentation only. Physical network testing has not been independently verified.
+
+SHA-256 for AngelTone.exe: 4e6208945fd9ce49e1782b0fdfe2525e765960d04482419b0dd3ad676af1d112
