@@ -40,7 +40,7 @@ def run(*args):
 
 require(platform.python_version() == "3.14.11" and sys.prefix != sys.base_prefix
         and platform.machine().upper() == "AMD64", "Use CPython 3.14.11 x64 in a fresh venv")
-require(ssl.OPENSSL_VERSION_INFO[:3] == (3,5,10), "Unexpected OpenSSL runtime")
+require(ssl.OPENSSL_VERSION.split()[1] == "3.5.10", "Unexpected OpenSSL runtime")
 require(not git("status", "--porcelain"), "Commit reviewed changes locally before packaging")
 commit = git("rev-parse", "HEAD")
 version = re.search(r'^VERSION = "([0-9.]+)"', Path("main.py").read_text("utf8"), re.M)[1]
