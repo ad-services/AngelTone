@@ -5,6 +5,9 @@ import threading
 import time
 import queue
 import ipaddress
+import subprocess
+import json
+import re
 
 from scapy.all import AsyncSniffer, conf, load_contrib
 
@@ -32,7 +35,7 @@ from scapy.contrib.lldp import (
 # CONFIGURATION
 # ==========================================
 
-VERSION = "0.4.1"
+VERSION = "0.4.3"
 TIMEOUT = 90
 
 BG = "#0B1522"
@@ -88,18 +91,91 @@ root.grid_rowconfigure(0, weight=1)
 # NETWORK ADAPTERS
 # ==========================================
 
-adapters = {
-    iface.name: iface
-    for iface in conf.ifaces.values()
-    if not any(
-        word in iface.name.lower()
-        for word in [
-            "loopback",
-            "miniport",
-            "virtual"
-        ]
+NO_ETHERNET = "No Ethernet connected"
+adapters = {}
+
+
+def get_adapters():
+    command = (
+        "$ErrorActionPreference = 'Stop'; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "Get-NetAdapter -Physical | "
+        "Where-Object { $_.Status -eq 'Up' -and "
+        "([string]$_.MediaType -eq '802.3' -or "
+        "[string]$_.NdisPhysicalMedium -eq '802.3') } | "
+        "Select-Object Name, InterfaceGuid | ConvertTo-Json -Compress"
     )
-}
+    output = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, encoding="utf-8-sig",
+        errors="replace", timeout=10, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW
+    ).stdout.strip()
+    rows = json.loads(output) if output else []
+    if isinstance(rows, dict):
+        rows = [rows]
+    conf.ifaces.reload()
+    def guid(value):
+        match = re.search(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", str(value))
+        return match.group().lower() if match else None
+    interfaces = {}
+    for iface in conf.ifaces.values():
+        key = guid(getattr(iface, "guid", None)) or guid(getattr(iface, "network_name", None))
+        if key:
+            interfaces[key] = iface
+    found = {}
+    for row in rows:
+        key = guid(row.get("InterfaceGuid"))
+        if key in interfaces:
+            found[row["Name"]] = interfaces[key]
+    if rows and not found:
+        raise RuntimeError("Connected Ethernet not found in Npcap")
+    return found
+
+
+adapter_messages = queue.Queue()
+refreshing = False
+
+
+def refresh_worker(start_discovery):
+    try:
+        adapter_messages.put((get_adapters(), None, start_discovery))
+    except Exception as error:
+        adapter_messages.put(({}, str(error), start_discovery))
+
+
+def refresh_adapters(start_discovery=False):
+    global refreshing
+    if busy or refreshing:
+        return
+    refreshing = True
+    refresh_button.configure(state="disabled", text="Checking...")
+    discover_button.configure(state="disabled")
+    status.configure(text="Checking Ethernet adapters...", text_color=CYAN)
+    threading.Thread(target=refresh_worker, args=(start_discovery,), daemon=True).start()
+
+
+def apply_adapter_refresh(found, error, start_discovery):
+    global adapters, refreshing
+    refreshing = False
+    previous = adapter_box.get()
+    adapters = found
+    names = list(adapters)
+    adapter_box.configure(values=names or [NO_ETHERNET])
+    adapter_box.set(previous if previous in adapters else (names[0] if names else NO_ETHERNET))
+    refresh_button.configure(state="normal", text="Refresh")
+    discover_button.configure(state="normal")
+    if error:
+        status.configure(text=f"Adapter refresh failed: {error}", text_color=RED)
+        return
+    status.configure(text="Ethernet connected" if names else NO_ETHERNET,
+                     text_color=GREEN if names else YELLOW)
+    if start_discovery and names:
+        if previous not in adapters and len(names) > 1:
+            status.configure(text="Select an Ethernet adapter and press Discover", text_color=YELLOW)
+            return
+        start_capture()
+
 
 # ==========================================
 # PACKET DECODER
@@ -358,9 +434,16 @@ def finish(data, message, color):
     discover_button.configure(state="normal")
     cancel_button.configure(state="disabled")
     adapter_box.configure(state="normal")
+    refresh_button.configure(state="normal")
 
 
 def update_interface():
+
+    try:
+        while True:
+            apply_adapter_refresh(*adapter_messages.get_nowait())
+    except queue.Empty:
+        pass
 
     try:
 
@@ -397,10 +480,14 @@ def update_interface():
 
 
 def discover():
+    refresh_adapters(start_discovery=True)
+
+
+def start_capture():
 
     global busy, deadline
 
-    if busy:
+    if busy or refreshing:
         return
 
     selected = adapter_box.get()
@@ -426,6 +513,7 @@ def discover():
     cancel_button.configure(state="normal")
     copy_button.configure(state="disabled")
     adapter_box.configure(state="disabled")
+    refresh_button.configure(state="disabled")
 
     state_label.configure(
         text="Discovering",
@@ -624,9 +712,12 @@ ctk.CTkLabel(
     pady=(6, 2)
 )
 
+adapter_row = ctk.CTkFrame(adapter_panel, fg_color="transparent")
+adapter_row.pack(fill="x", padx=12, pady=(2, 8))
+
 adapter_box = ctk.CTkOptionMenu(
-    adapter_panel,
-    values=list(adapters.keys()) or ["No adapters"],
+    adapter_row,
+    values=[NO_ETHERNET],
     fg_color=SURFACE,
     button_color=BORDER,
     button_hover_color=BLUE,
@@ -638,11 +729,15 @@ adapter_box = ctk.CTkOptionMenu(
     corner_radius=7
 )
 
-adapter_box.pack(
-    fill="x",
-    padx=12,
-    pady=(2, 8)
+adapter_box.pack(side="left", fill="x", expand=True)
+
+refresh_button = ctk.CTkButton(
+    adapter_row, text="Refresh", command=refresh_adapters,
+    width=85, height=34, fg_color=SURFACE, hover_color=BORDER,
+    border_color=BORDER, border_width=1, corner_radius=7,
+    font=("Segoe UI", 12, "bold")
 )
+refresh_button.pack(side="right", padx=(8, 0))
 
 if adapters:
 
@@ -979,5 +1074,6 @@ ctk.CTkLabel(
 root.protocol("WM_DELETE_WINDOW", close_app)
 
 root.after(100, update_interface)
+root.after(50, refresh_adapters)
 
 root.mainloop()
