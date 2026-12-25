@@ -8,7 +8,7 @@ Identify the switch and physical port connected to a Windows Ethernet adapter. A
 
 1. Use a supported 64-bit Windows system with a wired Ethernet adapter. The reference build uses Windows 11 x64.
 2. Obtain [Npcap from its publisher](https://npcap.com/#download) and install it separately under your organization's policy. If capture is restricted to administrators, ask IT for approved access.
-3. Download and extract the Windows x64 ZIP from [GitHub Releases](https://github.com/ad-services/angeltone/releases). For releases with checksums, run `Get-FileHash .\AngelTone.exe -Algorithm SHA256` and compare the entire digest with the trusted release record. Stop if the values differ.
+3. Download the Windows x64 ZIP from the [v0.5.2 pre-release](https://github.com/ad-services/AngelTone/releases/tag/v0.5.2). It fixes the v0.5.1 error that stopped Discover before capture began. Physical switch validation is pending. Compare the ZIP's SHA-256 with the release checksum, then extract it. Run `Get-FileHash .\AngelTone.exe -Algorithm SHA256` and compare the result with the executable hash on the release page. Stop if either hash differs.
 4. Run AngelTone.exe as a standard user. The executable is unsigned. Follow Windows security prompts and organizational policy. Do not bypass security controls.
 
 AngelTone is free of charge. Npcap is separately licensed. Its free edition generally permits five installations per organization. Exceptions for specific other applications do not automatically cover AngelTone. Check [Npcap organizational terms](https://npcap.com/oem/internal.html) before deployment. No Npcap installer or driver is supplied.
@@ -29,6 +29,8 @@ A fictional example is switch `edge.example`, port `Gi1/0/7`, management IP `192
 | Wrong port | Check for virtual adapters, a docking station, phone or intermediate switch. Reconnect and retry. |
 
 ## Privacy and updates
+
+If adapter initialization or capture fails, AngelTone saves the latest traceback locally in `%LOCALAPPDATA%\AngelTone\capture.log`. Review it for sensitive details before sharing.
 
 No analytics, automatic updater, cloud account or capture export. The app displays selected fields in memory and does not save packet files. Clipboard history and sync may retain copied network details. Treat results as sensitive. Check releases manually.
 

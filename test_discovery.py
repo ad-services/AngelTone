@@ -1,6 +1,7 @@
 """Headless regression tests for the release entry point."""
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,10 @@ UP = (GUID, "Ethernet", True, 1)
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
+        logs = tempfile.TemporaryDirectory()
+        self.addCleanup(logs.cleanup)
+        self.log = Path(logs.name) / "AngelTone" / "capture.log"
+        self.enterContext(patch.dict("os.environ", LOCALAPPDATA=logs.name))
         spec = importlib.util.spec_from_file_location("app", Path(__file__).with_name("main.py"))
         app = self.app = importlib.util.module_from_spec(spec)
         modules = {name: MagicMock() for name in (
@@ -160,6 +165,7 @@ class DiscoveryTests(unittest.TestCase):
             with patch.object(a.time, "sleep"):
                 a.capture("simulated")
             self.assertFalse(a.AsyncSniffer.call_args.kwargs["store"])
+            self.assertNotIn("timeout", a.AsyncSniffer.call_args.kwargs)
             self.assertIn("No CDP", a.messages.get_nowait()[1])
         self.assertEqual(sniffer.stop.call_count, 3)
         self.assertEqual(sniffer.join.call_count, 3)
@@ -171,6 +177,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch.object(a.time, "monotonic", side_effect=[0, 0, 0, 3]), patch.object(a.time, "sleep"):
             a.capture("simulated")
         self.assertIn("Capture failed", a.messages.get_nowait()[1])
+        self.assertIn("TimeoutError: Driver stalled", self.log.read_text(encoding="utf-8"))
         a.adapters = {"Ethernet": "simulated"}
         a.start_capture()
         self.assertFalse(a.busy)

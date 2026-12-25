@@ -7,10 +7,25 @@ import queue
 import ipaddress
 import re
 import sys
+import os
+import traceback
+from pathlib import Path
 
 from ethernet_state import ethernet_state, link_speed
 
 capture_loaded = False
+
+
+def log_failure(stage):
+    """Keep only the latest local traceback, without packet data or locals."""
+    try:
+        folder = Path(os.environ["LOCALAPPDATA"]) / "AngelTone"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "capture.log").open("w", encoding="utf-8") as log:
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), stage, file=log)
+            traceback.print_exc(file=log)
+    except (OSError, KeyError):
+        pass
 
 
 def load_capture():
@@ -48,7 +63,7 @@ def load_capture():
 # CONFIGURATION
 # ==========================================
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 STATE_CHECK_MS = 1000
 TIMEOUT = 90
 
@@ -152,6 +167,7 @@ def refresh_worker(state):
         found, speeds = get_adapters(state)
         adapter_messages.put((found, speeds, None, state))
     except Exception:
+        log_failure("Adapter initialization")
         adapter_messages.put(({}, {}, "Check Npcap installation and permissions, then refresh.", state))
 
 
@@ -400,7 +416,8 @@ def capture(adapter):
             filter=CAPTURE_FILTER,
             stop_filter=check_packet,
             started_callback=ready.set,
-            store=False, timeout=TIMEOUT
+            # Scapy 2.8 rejects timeout here. The worker enforces the deadline.
+            store=False
         )
 
         active_sniffer = sniffer
@@ -468,7 +485,7 @@ def capture(adapter):
             ))
 
     except Exception:
-
+        log_failure("Capture")
         messages.put((
             None,
             "Capture failed. Check Ethernet and Npcap permissions, then retry.",

@@ -1,26 +1,10 @@
-# AngelTone 0.5.1
+# AngelTone 0.5.2 capture hotfix (pre-release)
 
-Find the switch and physical port behind a wired Windows connection. AngelTone listens for CDP and LLDP advertisements without sending discovery probes.
+**Physical switch discovery validation is pending.** This build fixes the v0.5.1 failure that stopped Discover before capture started.
 
-## Changes since 0.5.0
-
-- Improved handling of malformed discovery data, invalid management addresses and VLAN values.
-- Clearer capture errors, link-loss cancellation and protection against overlapping capture workers.
-- Deferred driver initialization to keep the interface responsive.
-- Updated the Windows runtime to CPython 3.14.11, OpenSSL 3.5.10 and Tcl/Tk 9.0.5.
-- Added a source bundle, third-party notices, dependency inventory and checksums.
+- Removed the unsupported Scapy AsyncSniffer timeout argument. The existing 90-second limit and Cancel button remain active.
+- Adapter and capture failures now save the latest traceback locally in `%LOCALAPPDATA%\AngelTone\capture.log`.
 
 ## Installation
 
-Use Windows x64 and install [Npcap separately](https://npcap.com/#download) under its applicable license. Verify the download against SHA256SUMS.txt. The executable is unsigned. Follow your organization's security policy.
-
-Select the Ethernet adapter and press **Discover**. Allow up to 90 seconds. Results depend on announcements from the connected network equipment. Discovery works offline. Updates are manual.
-
-A&D Services · Built for IT. Built by IT.
-
-
-[Source and documentation](https://github.com/ad-services/angeltone) · [Npcap](https://npcap.com/#download)
-
-Build source: [3d148c6](https://github.com/ad-services/angeltone/commit/3d148c6906367c8e79ae5de84b95d68784ac6b61). The tag adds publication documentation only. Physical network testing has not been independently verified.
-
-SHA-256 for AngelTone.exe: 4e6208945fd9ce49e1782b0fdfe2525e765960d04482419b0dd3ad676af1d112
+Download the Windows x64 ZIP and verify its SHA-256 against the accompanying checksum before extracting. Verify AngelTone.exe against the hash on this page. Install [Npcap separately](https://npcap.com/#download). This build is unsigned. Follow your organization's security policy.
