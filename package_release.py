@@ -37,8 +37,8 @@ def run(*args):
     subprocess.run([python, *args], check=True)
 
 
-require(platform.python_version() == "3.12.10" and sys.prefix != sys.base_prefix
-        and platform.machine().upper() == "AMD64", "Use CPython 3.12.10 x64 in a fresh venv")
+require(platform.python_version() == "3.14.11" and sys.prefix != sys.base_prefix
+        and platform.machine().upper() == "AMD64", "Use CPython 3.14.11 x64 in a fresh venv")
 require(not git("status", "--porcelain"), "Commit reviewed changes locally before packaging")
 commit = git("rev-parse", "HEAD")
 version = re.search(r'^VERSION = "([0-9.]+)"', Path("main.py").read_text("utf8"), re.M)[1]
@@ -74,7 +74,7 @@ require(not set(pyz.toc).intersection({"requests","updater_engine","update_manag
         "Unexpected updater dependency")
 require(b'asInvoker' in exe.read_bytes(), "Review manifest")
 out.mkdir(parents=True)
-for f in ["LICENSE","THIRD_PARTY_NOTICES.md","README.md","CHANGELOG.md","BUILD.md","SECURITY.md","requirements.lock",exe]:
+for f in ["LICENSE","THIRD_PARTY_NOTICES.md","README.md","CHANGELOG.md","BUILD.md","SECURITY.md","requirements.lock","native.lock","NETWORK-TEST.md","RELEASE.md",exe]:
     shutil.copy(f,out)
 licenses = out/"licenses"
 licenses.mkdir()
@@ -87,7 +87,28 @@ for c in components:
         if ".dist-info/" in str(f) and f.name.upper().startswith(("LICENSE","COPYING","NOTICE")):
             shutil.copy(d.locate_file(f), licenses/(c["name"]+"-"+f.name))
 shutil.copy(Path(sys.base_prefix)/"LICENSE.txt", licenses/"Python.txt")
-shutil.copy(Path(sys.base_prefix)/"tcl/tk8.6/license.terms",licenses/"Tk.txt")
+import tarfile
+for name, record in json.loads(Path("native.lock").read_text()).items():
+    source = Path(os.environ.get("ANGELTONE_NATIVE", "build/native")) / name
+    if source.exists():
+        data = source.read_bytes()
+    else:
+        with urllib.request.urlopen(record["url"], timeout=180) as resp:
+            data = resp.read()
+    require(digest(data) == record["sha256"], "Native archive mismatch " + name)
+    dest = sources / name
+    dest.write_bytes(data)
+    if name.endswith(".json"):
+        continue
+    with tarfile.open(dest) as tf:
+        for entry in tf:
+            if not entry.isfile():
+                continue
+            rel = entry.name.partition("/")[2]
+            if rel.lower() in {"copying", "copyright.txt", "license", "license.txt", "license.terms", "license.md",
+                               "libtommath/license", "libtommath/license.txt", "libtommath/unlicense"}:
+                (licenses / (name + "-" + Path(rel).name)).write_bytes(tf.extractfile(entry).read())
+
 for row in Path("sources.lock").read_text().splitlines():
     name, sha = row.split()
     target = sources/name

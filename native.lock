@@ -1,0 +1,58 @@
+{
+  "python-3.14.11-amd64.zip.spdx.json": {
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.zip.spdx.json",
+    "sha256": "ae7b139afbccbc03b3e255d463d480666181348440e2214e4bcaf942a0c3744a"
+  },
+  "bzip2-1.0.8.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/bzip2-1.0.8.tar.gz",
+    "sha256": "ab8d1b0cc087c20d4c32c0e4fcf7d0c733a95da12cedc6d63b3f0a9af07427e2"
+  },
+  "expat-2.11.0.tar.gz": {
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.gz",
+    "sha256": "b3e3fcbb629e4d357a9cc0af5b146b85959bcf1cefe87e529d2c0a9234be737f"
+  },
+  "libffi-3.4.4.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/libffi-3.4.4.tar.gz",
+    "sha256": "9d802681adfea27d84cae0487a785fb9caa925bdad44c401b364c59ab2b8edda"
+  },
+  "mpdecimal-4.0.0.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/mpdecimal-4.0.0.tar.gz",
+    "sha256": "338fac3fb8cdd60f406b6326431338756f58a8af94229ffd9bf1e7c2b1ad71ca"
+  },
+  "openssl-3.5.10.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/openssl-3.5.10.tar.gz",
+    "sha256": "e73e3bc2b979da1799ec008945d6b054bbba8540a0998d5ca231b495b66edb00"
+  },
+  "pyinstaller-6.22.3.tar.gz": {
+    "url": "https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz",
+    "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d"
+  },
+  "pyinstaller_hooks_contrib-2026.11.tar.gz": {
+    "url": "https://files.pythonhosted.org/packages/3f/e8/6b548b5b5a43e830406ba8bbcaffaa15e1488d4ea5f5abd774db96976d0b/pyinstaller_hooks_contrib-2026.11.tar.gz",
+    "sha256": "f7e95f6fccc8a7120464fb3cd2bcaad8e89009665290cedb1e72231fc0314de8"
+  },
+  "Python-3.14.11.tar.xz": {
+    "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz",
+    "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335"
+  },
+  "tcl-9.0.5.0.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/tcl-9.0.5.0.tar.gz",
+    "sha256": "9c3381e61dfae86a3e40667899a114498345c0b1a0edf40ab5f81830c5e5a151"
+  },
+  "tk-9.0.5.0.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/tk-9.0.5.0.tar.gz",
+    "sha256": "c66fc22e95f85bfc52ae3b70427c27c1ff667cab528c23e516646e864274e233"
+  },
+  "xz-5.2.5.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/xz-5.2.5.tar.gz",
+    "sha256": "a15c168e39e87d750c3dc766edc7f19bdda57dacf01e509678467eace91ad282"
+  },
+  "zlib-ng-2.2.5.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zlib-ng-2.2.5.tar.gz",
+    "sha256": "a9734c94080792af0b50d9c51c2cc8845c2f8ecfa4db87f6462a9b260af67f96"
+  },
+  "zstd-1.6.0.tar.gz": {
+    "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zstd-1.6.0.tar.gz",
+    "sha256": "eb34eed79af88b8dd7c07481d55192520b9545f865416c31c828b96b01d335d3"
+  }
+}
